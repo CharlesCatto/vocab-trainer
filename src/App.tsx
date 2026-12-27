@@ -1,14 +1,19 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { VOCAB, shuffleArray, type VocabEntry } from "./data/vocab";
 import "./App.css";
 
 type Mode = "typing" | "mcq";
 type Direction = "fr-en" | "en-fr" | "both";
 
+type TypingResult =
+	| { status: "idle" }
+	| { status: "exact" }
+	| { status: "synonym"; matched: string }
+	| { status: "typo"; expected: string; distance: number }
+	| { status: "wrong"; expected: string };
+
 function pickDirection(direction: Direction, seed: number): "fr-en" | "en-fr" {
-	if (direction === "both") {
-		return seed % 2 === 0 ? "fr-en" : "en-fr";
-	}
+	if (direction === "both") return seed % 2 === 0 ? "fr-en" : "en-fr";
 	return direction;
 }
 
@@ -20,18 +25,38 @@ function normalizeText(value: string): string {
 		.replace(/\p{Diacritic}/gu, "");
 }
 
+function levenshtein(a: string, b: string): number {
+	const dp = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+	for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+
+	for (let i = 1; i <= a.length; i++) {
+		for (let j = 1; j <= b.length; j++) {
+			const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+			dp[i][j] = Math.min(
+				dp[i - 1][j] + 1,
+				dp[i][j - 1] + 1,
+				dp[i - 1][j - 1] + cost,
+			);
+		}
+	}
+	return dp[a.length][b.length];
+}
+
+function maxTypoTolerance(target: string): number {
+	if (target.length <= 2) return 0;
+	if (target.length <= 4) return 1;
+	return 2;
+}
+
 export function App() {
 	const [mode, setMode] = useState<Mode>("typing");
 	const [direction, setDirection] = useState<Direction>("en-fr");
 	const [index, setIndex] = useState(0);
 
-	// Mode saisie
 	const [guess, setGuess] = useState("");
-	const [typingFeedback, setTypingFeedback] = useState<"idle" | "ok" | "ko">(
-		"idle",
-	);
-
-	// Mode QCM
+	const [typingResult, setTypingResult] = useState<TypingResult>({
+		status: "idle",
+	});
 	const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
 
 	const current: VocabEntry = VOCAB[index % VOCAB.length];
@@ -41,7 +66,7 @@ export function App() {
 	const promptLabel =
 		activeDir === "en-fr" ? "Anglais → Français" : "Français → Anglais";
 
-	const choices = (() => {
+	const choices = useMemo(() => {
 		const distractors = shuffleArray(
 			VOCAB.filter((item) => item.id !== current.id),
 		).slice(0, 3);
@@ -49,7 +74,7 @@ export function App() {
 			activeDir === "en-fr" ? item.definitionFr : item.definitionEn,
 		);
 		return shuffleArray(pool);
-	})();
+	}, [current, activeDir]);
 
 	const correctDefinition =
 		activeDir === "en-fr" ? current.definitionFr : current.definitionEn;
@@ -57,19 +82,56 @@ export function App() {
 	function resetRound(nextIndex: number) {
 		setIndex(nextIndex);
 		setGuess("");
-		setTypingFeedback("idle");
+		setTypingResult({ status: "idle" });
 		setSelectedChoice(null);
 	}
 
 	function handleTypingSubmit(e: React.FormEvent) {
 		e.preventDefault();
-		const normalized = normalizeText(guess);
-		const accepted =
-			activeDir === "en-fr"
-				? current.fr.map(normalizeText)
-				: [normalizeText(current.en)];
+		const input = normalizeText(guess);
+		if (!input) return;
 
-		setTypingFeedback(accepted.includes(normalized) ? "ok" : "ko");
+		const primaryTargets = activeDir === "en-fr" ? current.fr : [current.en];
+		const synonymTargets =
+			activeDir === "en-fr" ? [] : (current.acceptedEn ?? []);
+
+		const primaryNorm = primaryTargets.map(normalizeText);
+		if (primaryNorm.includes(input)) {
+			setTypingResult({ status: "exact" });
+			return;
+		}
+
+		const synonymNorm = synonymTargets.map(normalizeText);
+		if (synonymNorm.includes(input)) {
+			setTypingResult({ status: "synonym", matched: guess.trim() });
+			return;
+		}
+
+		const allTargets = [...primaryTargets, ...synonymTargets];
+		let bestTarget = primaryTargets[0];
+		let bestDist = Infinity;
+
+		for (const target of allTargets) {
+			const dist = levenshtein(input, normalizeText(target));
+			if (dist < bestDist) {
+				bestDist = dist;
+				bestTarget = target;
+			}
+		}
+
+		if (bestDist <= maxTypoTolerance(normalizeText(bestTarget))) {
+			setTypingResult({
+				status: "typo",
+				expected: bestTarget,
+				distance: bestDist,
+			});
+			return;
+		}
+
+		setTypingResult({
+			status: "wrong",
+			expected: activeDir === "en-fr" ? current.fr.join(" / ") : current.en,
+		});
 	}
 
 	return (
@@ -127,7 +189,8 @@ export function App() {
 							value={guess}
 							onChange={(e) => {
 								setGuess(e.target.value);
-								if (typingFeedback !== "idle") setTypingFeedback("idle");
+								if (typingResult.status !== "idle")
+									setTypingResult({ status: "idle" });
 							}}
 							placeholder={
 								activeDir === "en-fr"
@@ -137,15 +200,26 @@ export function App() {
 						/>
 						<button type="submit">Valider</button>
 
-						{typingFeedback === "ok" && (
+						{typingResult.status === "exact" && (
 							<p className="feedback ok">Bien joué !</p>
 						)}
-						{typingFeedback === "ko" && (
+						{typingResult.status === "synonym" && (
+							<p className="feedback ok">
+								Accepté (synonyme proche :{" "}
+								<strong>{typingResult.matched}</strong>, mot cible :{" "}
+								<strong>{current.en}</strong>)
+							</p>
+						)}
+						{typingResult.status === "typo" && (
+							<p className="feedback ok">
+								Accepté avec {typingResult.distance} faute(s) de frappe (attendu
+								: <strong>{typingResult.expected}</strong>)
+							</p>
+						)}
+						{typingResult.status === "wrong" && (
 							<p className="feedback ko">
 								Pas tout à fait — attendu :{" "}
-								<strong>
-									{activeDir === "en-fr" ? current.fr.join(" / ") : current.en}
-								</strong>
+								<strong>{typingResult.expected}</strong>
 							</p>
 						)}
 					</form>
