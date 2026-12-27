@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { VOCAB, shuffleArray, type VocabEntry } from "./data/vocab";
 import "./App.css";
 
-type Mode = "typing" | "mcq";
+type Mode = "typing" | "mcq-def" | "mcq-word";
 type Direction = "fr-en" | "en-fr" | "both";
 type ResolvedDirection = "fr-en" | "en-fr";
 
@@ -71,7 +71,8 @@ export function App() {
 	const promptLabel =
 		activeDir === "en-fr" ? "Anglais → Français" : "Français → Anglais";
 
-	const choices = useMemo(() => {
+	// Onglet 2 : QCM définitions
+	const defChoices = useMemo(() => {
 		const distractors = shuffleArray(
 			VOCAB.filter((item) => item.id !== current.id),
 		).slice(0, 3);
@@ -83,6 +84,32 @@ export function App() {
 
 	const correctDefinition =
 		activeDir === "en-fr" ? current.definitionFr : current.definitionEn;
+
+	// Onglet 3 : QCM mots (1 bonne traduction + 3 distracteurs d'autres index)
+	const wordQuiz = useMemo(() => {
+		const correctWord = activeDir === "en-fr" ? current.fr[0] : current.en;
+		const forbiddenNorm =
+			activeDir === "en-fr"
+				? new Set(current.fr.map(normalizeText))
+				: new Set(
+						[current.en, ...(current.acceptedEn ?? [])].map(normalizeText),
+					);
+
+		const candidates = VOCAB.filter((item) => {
+			if (item.id === current.id) return false;
+			const candLabel = activeDir === "en-fr" ? item.fr[0] : item.en;
+			return !forbiddenNorm.has(normalizeText(candLabel));
+		});
+
+		const distractors = shuffleArray(candidates)
+			.slice(0, 3)
+			.map((item) => (activeDir === "en-fr" ? item.fr[0] : item.en));
+
+		return {
+			correctWord,
+			choices: shuffleArray([correctWord, ...distractors]),
+		};
+	}, [current, activeDir]);
 
 	function resetRound(
 		nextPosition: number,
@@ -106,6 +133,12 @@ export function App() {
 		setGuess("");
 		setTypingResult({ status: "idle" });
 		setSelectedChoice(null);
+	}
+
+	function handleModeChange(nextMode: Mode) {
+		setMode(nextMode);
+		setSelectedChoice(null);
+		setTypingResult({ status: "idle" });
 	}
 
 	function handleTypingSubmit(e: React.FormEvent) {
@@ -167,16 +200,23 @@ export function App() {
 				<button
 					type="button"
 					className={mode === "typing" ? "tab active" : "tab"}
-					onClick={() => setMode("typing")}
+					onClick={() => handleModeChange("typing")}
 				>
 					Saisie
 				</button>
 				<button
 					type="button"
-					className={mode === "mcq" ? "tab active" : "tab"}
-					onClick={() => setMode("mcq")}
+					className={mode === "mcq-def" ? "tab active" : "tab"}
+					onClick={() => handleModeChange("mcq-def")}
 				>
 					Définitions (QCM)
+				</button>
+				<button
+					type="button"
+					className={mode === "mcq-word" ? "tab active" : "tab"}
+					onClick={() => handleModeChange("mcq-word")}
+				>
+					Traductions (QCM)
 				</button>
 			</nav>
 
@@ -203,7 +243,7 @@ export function App() {
 
 				<h2 className="word">{promptText}</h2>
 
-				{mode === "typing" ? (
+				{mode === "typing" && (
 					<form onSubmit={handleTypingSubmit} className="typing-form">
 						<input
 							type="text"
@@ -244,11 +284,37 @@ export function App() {
 							</p>
 						)}
 					</form>
-				) : (
+				)}
+
+				{mode === "mcq-def" && (
 					<div className="mcq-list">
-						{choices.map((choice) => {
+						{defChoices.map((choice) => {
 							const isPicked = selectedChoice === choice;
 							const isCorrect = choice === correctDefinition;
+							let cls = "choice";
+							if (selectedChoice !== null) {
+								if (isCorrect) cls += " correct";
+								else if (isPicked) cls += " wrong";
+							}
+							return (
+								<button
+									key={choice}
+									type="button"
+									className={cls}
+									onClick={() => setSelectedChoice(choice)}
+								>
+									{choice}
+								</button>
+							);
+						})}
+					</div>
+				)}
+
+				{mode === "mcq-word" && (
+					<div className="mcq-list">
+						{wordQuiz.choices.map((choice) => {
+							const isPicked = selectedChoice === choice;
+							const isCorrect = choice === wordQuiz.correctWord;
 							let cls = "choice";
 							if (selectedChoice !== null) {
 								if (isCorrect) cls += " correct";
