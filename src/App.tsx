@@ -4,6 +4,7 @@ import "./App.css";
 
 type Mode = "typing" | "mcq";
 type Direction = "fr-en" | "en-fr" | "both";
+type ResolvedDirection = "fr-en" | "en-fr";
 
 type TypingResult =
 	| { status: "idle" }
@@ -12,8 +13,10 @@ type TypingResult =
 	| { status: "typo"; expected: string; distance: number }
 	| { status: "wrong"; expected: string };
 
-function pickDirection(direction: Direction, seed: number): "fr-en" | "en-fr" {
-	if (direction === "both") return seed % 2 === 0 ? "fr-en" : "en-fr";
+function pickRandomDirection(direction: Direction): ResolvedDirection {
+	if (direction === "both") {
+		return Math.random() < 0.5 ? "fr-en" : "en-fr";
+	}
 	return direction;
 }
 
@@ -51,7 +54,10 @@ function maxTypoTolerance(target: string): number {
 export function App() {
 	const [mode, setMode] = useState<Mode>("typing");
 	const [direction, setDirection] = useState<Direction>("en-fr");
-	const [index, setIndex] = useState(0);
+
+	const [deck, setDeck] = useState<VocabEntry[]>(() => shuffleArray(VOCAB));
+	const [position, setPosition] = useState(0);
+	const [activeDir, setActiveDir] = useState<ResolvedDirection>("en-fr");
 
 	const [guess, setGuess] = useState("");
 	const [typingResult, setTypingResult] = useState<TypingResult>({
@@ -59,8 +65,7 @@ export function App() {
 	});
 	const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
 
-	const current: VocabEntry = VOCAB[index % VOCAB.length];
-	const activeDir = pickDirection(direction, index);
+	const current: VocabEntry = deck[position % deck.length];
 
 	const promptText = activeDir === "en-fr" ? current.en : current.fr[0];
 	const promptLabel =
@@ -79,8 +84,25 @@ export function App() {
 	const correctDefinition =
 		activeDir === "en-fr" ? current.definitionFr : current.definitionEn;
 
-	function resetRound(nextIndex: number) {
-		setIndex(nextIndex);
+	function resetRound(
+		nextPosition: number,
+		nextDirection: Direction = direction,
+	) {
+		setPosition(nextPosition);
+		setActiveDir(pickRandomDirection(nextDirection));
+		setGuess("");
+		setTypingResult({ status: "idle" });
+		setSelectedChoice(null);
+	}
+
+	function reshuffleDeck() {
+		setDeck(shuffleArray(VOCAB));
+		resetRound(0, direction);
+	}
+
+	function handleDirectionChange(nextDirection: Direction) {
+		setDirection(nextDirection);
+		setActiveDir(pickRandomDirection(nextDirection));
 		setGuess("");
 		setTypingResult({ status: "idle" });
 		setSelectedChoice(null);
@@ -163,10 +185,7 @@ export function App() {
 				<select
 					id="direction-select"
 					value={direction}
-					onChange={(e) => {
-						setDirection(e.target.value as Direction);
-						resetRound(index);
-					}}
+					onChange={(e) => handleDirectionChange(e.target.value as Direction)}
 				>
 					<option value="en-fr">EN → FR</option>
 					<option value="fr-en">FR → EN</option>
@@ -176,7 +195,9 @@ export function App() {
 
 			<section className="card">
 				<div className="card-meta">
-					<span>#{current.id}</span>
+					<span>
+						{(position % deck.length) + 1} / {deck.length} (#{current.id})
+					</span>
 					<span>{promptLabel}</span>
 				</div>
 
@@ -248,7 +269,10 @@ export function App() {
 				)}
 
 				<div className="card-footer">
-					<button type="button" onClick={() => resetRound(index + 1)}>
+					<button type="button" onClick={reshuffleDeck}>
+						Mélanger
+					</button>
+					<button type="button" onClick={() => resetRound(position + 1)}>
 						Mot suivant →
 					</button>
 				</div>
