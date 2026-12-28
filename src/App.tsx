@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { VOCAB, shuffleArray, type VocabEntry } from "./data/vocab";
 import "./App.css";
 
@@ -59,17 +59,39 @@ export function App() {
 	const [position, setPosition] = useState(0);
 	const [activeDir, setActiveDir] = useState<ResolvedDirection>("en-fr");
 
+	const [score, setScore] = useState(0);
+	const [attempts, setAttempts] = useState(0);
+	const [answeredThisRound, setAnsweredThisRound] = useState(false);
+
 	const [guess, setGuess] = useState("");
 	const [typingResult, setTypingResult] = useState<TypingResult>({
 		status: "idle",
 	});
 	const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
 
+	const autoAdvanceTimerRef = useRef<number | null>(null);
+
 	const current: VocabEntry = deck[position % deck.length];
 
 	const promptText = activeDir === "en-fr" ? current.en : current.fr[0];
 	const promptLabel =
 		activeDir === "en-fr" ? "Anglais → Français" : "Français → Anglais";
+
+	function clearAutoAdvanceTimer() {
+		if (autoAdvanceTimerRef.current !== null) {
+			window.clearTimeout(autoAdvanceTimerRef.current);
+			autoAdvanceTimerRef.current = null;
+		}
+	}
+
+	useEffect(() => {
+		return () => {
+			if (autoAdvanceTimerRef.current !== null) {
+				window.clearTimeout(autoAdvanceTimerRef.current);
+				autoAdvanceTimerRef.current = null;
+			}
+		};
+	}, []);
 
 	// Onglet 2 : QCM définitions
 	const defChoices = useMemo(() => {
@@ -115,8 +137,10 @@ export function App() {
 		nextPosition: number,
 		nextDirection: Direction = direction,
 	) {
+		clearAutoAdvanceTimer();
 		setPosition(nextPosition);
 		setActiveDir(pickRandomDirection(nextDirection));
+		setAnsweredThisRound(false);
 		setGuess("");
 		setTypingResult({ status: "idle" });
 		setSelectedChoice(null);
@@ -127,18 +151,36 @@ export function App() {
 		resetRound(0, direction);
 	}
 
+	function resetScore() {
+		setScore(0);
+		setAttempts(0);
+	}
+
 	function handleDirectionChange(nextDirection: Direction) {
+		clearAutoAdvanceTimer();
 		setDirection(nextDirection);
 		setActiveDir(pickRandomDirection(nextDirection));
+		setAnsweredThisRound(false);
 		setGuess("");
 		setTypingResult({ status: "idle" });
 		setSelectedChoice(null);
 	}
 
 	function handleModeChange(nextMode: Mode) {
+		clearAutoAdvanceTimer();
 		setMode(nextMode);
+		setAnsweredThisRound(false);
 		setSelectedChoice(null);
 		setTypingResult({ status: "idle" });
+	}
+
+	function recordResult(isCorrect: boolean) {
+		if (answeredThisRound) return;
+		setAnsweredThisRound(true);
+		setAttempts((prev) => prev + 1);
+		if (isCorrect) {
+			setScore((prev) => prev + 1);
+		}
 	}
 
 	function handleTypingSubmit(e: React.FormEvent) {
@@ -152,19 +194,21 @@ export function App() {
 
 		const primaryNorm = primaryTargets.map(normalizeText);
 		if (primaryNorm.includes(input)) {
+			recordResult(true);
 			setTypingResult({ status: "exact" });
 			return;
 		}
 
 		const synonymNorm = synonymTargets.map(normalizeText);
 		if (synonymNorm.includes(input)) {
+			recordResult(true);
 			setTypingResult({ status: "synonym", matched: guess.trim() });
 			return;
 		}
 
 		const allTargets = [...primaryTargets, ...synonymTargets];
 		let bestTarget = primaryTargets[0];
-		let bestDist = Infinity;
+		let bestDist = Number.POSITIVE_INFINITY;
 
 		for (const target of allTargets) {
 			const dist = levenshtein(input, normalizeText(target));
@@ -175,6 +219,7 @@ export function App() {
 		}
 
 		if (bestDist <= maxTypoTolerance(normalizeText(bestTarget))) {
+			recordResult(true);
 			setTypingResult({
 				status: "typo",
 				expected: bestTarget,
@@ -183,17 +228,46 @@ export function App() {
 			return;
 		}
 
+		recordResult(false);
 		setTypingResult({
 			status: "wrong",
 			expected: activeDir === "en-fr" ? current.fr.join(" / ") : current.en,
 		});
 	}
 
+	function handleMcqChoice(choice: string, correctAnswer: string) {
+		if (selectedChoice !== null) return;
+		setSelectedChoice(choice);
+
+		const isCorrect = choice === correctAnswer;
+		recordResult(isCorrect);
+
+		if (isCorrect) {
+			clearAutoAdvanceTimer();
+			const nextPos = position + 1;
+			autoAdvanceTimerRef.current = window.setTimeout(() => {
+				resetRound(nextPos);
+			}, 450);
+		}
+	}
+
 	return (
 		<main className="app">
 			<header className="header">
-				<h1>Vocab Trainer</h1>
-				<p className="subtitle">Base locale EN ↔ FR ({VOCAB.length} mots)</p>
+				<div>
+					<h1>Vocab Trainer</h1>
+					<p className="subtitle">Base locale EN ↔ FR ({VOCAB.length} mots)</p>
+				</div>
+
+				<div className="score-box">
+					<span className="score-label">Score :</span>
+					<strong>
+						{score}/{attempts}
+					</strong>
+					<button type="button" onClick={resetScore}>
+						Reset
+					</button>
+				</div>
 			</header>
 
 			<nav className="tabs" aria-label="Modes d'entraînement">
@@ -301,7 +375,8 @@ export function App() {
 									key={choice}
 									type="button"
 									className={cls}
-									onClick={() => setSelectedChoice(choice)}
+									disabled={selectedChoice !== null}
+									onClick={() => handleMcqChoice(choice, correctDefinition)}
 								>
 									{choice}
 								</button>
@@ -325,7 +400,8 @@ export function App() {
 									key={choice}
 									type="button"
 									className={cls}
-									onClick={() => setSelectedChoice(choice)}
+									disabled={selectedChoice !== null}
+									onClick={() => handleMcqChoice(choice, wordQuiz.correctWord)}
 								>
 									{choice}
 								</button>
